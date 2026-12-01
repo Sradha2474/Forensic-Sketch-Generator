@@ -1,5 +1,6 @@
 """MVP configuration — keep knobs in one place for easy tuning."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -7,6 +8,27 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 OUTPUTS_DIR = ROOT_DIR / "outputs"
 MODEL_CACHE_DIR = ROOT_DIR / "model_cache"
+
+
+def _load_root_dotenv() -> None:
+    """Load key=value pairs from repo-root .env if not already in environment."""
+    env_path = ROOT_DIR / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_root_dotenv()
 
 
 @dataclass
@@ -45,7 +67,10 @@ class Settings:
     # FLUX.1-schnell (RTX 4060 8GB — NF4 + CPU offload)
     flux_model_id: str = "black-forest-labs/FLUX.1-schnell"
     # Pre-quantized NF4 package (avoids on-the-fly 10GB shard conversion crash on 16GB RAM)
-    flux_nf4_model_id: str = "aniketppanchal/flux.1-schnell-nf4-pkg"
+    # Local override via .env FLUX_NF4_MODEL_ID; defaults to Hugging Face Hub repo
+    flux_nf4_model_id: str = os.getenv(
+        "FLUX_NF4_MODEL_ID", "aniketppanchal/flux.1-schnell-nf4-pkg"
+    )
     flux_quant: str = "nf4"  # "nf4" | "none"
     flux_quantize_t5: bool = True  # kept for on-the-fly path; NF4 pkg already quantizes T5
     # NF4 pkg uses device_map=cuda (offload crashes on Windows). Kept for non-NF4 path.
