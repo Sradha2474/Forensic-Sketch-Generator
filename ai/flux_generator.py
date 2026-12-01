@@ -33,9 +33,16 @@ logger = logging.getLogger(__name__)
 NF4_TRANSFORMER_DIR = MODEL_CACHE_DIR / "flux_nf4_transformer"
 
 
+_HF_TOKEN_KEYS = (
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "HUGGINGFACEHUB_API_TOKEN",
+)
+
+
 def _load_dotenv_files() -> None:
-    """Load HF_TOKEN from common .env locations if not already set."""
-    if os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"):
+    """Load HF token from common .env locations if not already set."""
+    if any(os.environ.get(k) for k in _HF_TOKEN_KEYS):
         return
     for path in (
         ROOT_DIR / ".env",
@@ -50,7 +57,7 @@ def _load_dotenv_files() -> None:
                     continue
                 k, v = line.split("=", 1)
                 k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN") and v:
+                if k in _HF_TOKEN_KEYS and v:
                     os.environ.setdefault(k, v)
         except OSError:
             continue
@@ -58,11 +65,11 @@ def _load_dotenv_files() -> None:
 
 def _hf_token() -> str | None:
     _load_dotenv_files()
-    return (
-        os.environ.get("HF_TOKEN")
-        or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-        or None
-    )
+    for key in _HF_TOKEN_KEYS:
+        value = os.environ.get(key)
+        if value:
+            return value
+    return None
 
 
 def _uses_offload() -> bool:
@@ -134,17 +141,15 @@ class FluxGenerator:
         self._apply_vae_opts()
 
     def _load_prequantized_nf4(self, token: str | None) -> None:
-        """Load already-NF4 weights with device_map=cuda (works on RTX 4060 8GB)."""
+        """Load already-NF4 weights with device_map (8GB: cuda; ≤4GB: auto+max_memory)."""
         from diffusers import FluxPipeline
 
         nf4_id = settings.flux_nf4_model_id
-        # NF4 package is fp16; device_map=cuda avoids the Windows offload crash
+        # NF4 package is fp16; device_map avoids the Windows enable_*_cpu_offload crash
         dtype = torch.float16 if self.device == "cuda" else torch.float32
-        logger.info(
-            "Loading pre-quantized NF4 pipeline: %s (dtype=%s, device_map=cuda)",
-            nf4_id,
-            dtype,
-        )
+        vram_gb = 0.0
+        if self.device == "cuda" and torch.cuda.is_available():
+            vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
 
         kwargs = dict(
             torch_dtype=dtype,
@@ -152,11 +157,30 @@ class FluxGenerator:
             token=token,
         )
         if self.device == "cuda":
-            kwargs["device_map"] = "cuda"
+            if vram_gb > 0 and vram_gb < 6.0:
+                # RTX 3050 4GB: pipeline device_map/offload ACCESS_VIOLATIONs or OOM.
+                # Use scripts/generate_flux_4gb.py (encode→denoise→decode) instead.
+                raise RuntimeError(
+                    f"FLUX NF4 needs ≥6GB VRAM for FluxPipeline (this GPU: {vram_gb:.1f}GB). "
+                    "Run: python scripts/generate_flux_4gb.py"
+                )
+            else:
+                kwargs["device_map"] = "cuda"
+                placement = "device_map_cuda"
+        else:
+            placement = "cpu"
+
+        logger.info(
+            "Loading pre-quantized NF4 pipeline: %s (dtype=%s, placement=%s, vram=%.1fGB)",
+            nf4_id,
+            dtype,
+            placement,
+            vram_gb,
+        )
 
         self._pipe = FluxPipeline.from_pretrained(nf4_id, **kwargs)
         self.loaded_from = nf4_id
-        self._placement = "device_map_cuda" if self.device == "cuda" else "cpu"
+        self._placement = placement
         self._apply_vae_opts()
         logger.info("Pre-quantized NF4 pipeline ready (placement=%s)", self._placement)
 
@@ -285,6 +309,12 @@ class FluxGenerator:
             try:
                 self._load_prequantized_nf4(token)
             except Exception as exc:
+                # Local NF4 snapshot: do not fall back to gated base (needs HF license + huge RAM)
+                nf4_id = settings.flux_nf4_model_id
+                if Path(nf4_id).is_dir():
+                    raise RuntimeError(
+                        f"Failed to load local NF4 package at {nf4_id}: {exc}"
+                    ) from exc
                 logger.exception(
                     "Pre-quantized NF4 package failed (%s). "
                     "Falling back to on-the-fly quant from %s — may crash on 16GB RAM.",
