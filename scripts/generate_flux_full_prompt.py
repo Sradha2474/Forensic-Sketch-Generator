@@ -23,19 +23,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("flux_full_prompt")
 
-# Full prompt — intentionally longer than CLIP's 77 tokens (Experiment 1B)
-FULL_PROMPT = (
-    "Front-facing forensic facial composite portrait of an adult male, "
-    "approximately mid-thirties, medium olive skin tone, oval face shape with "
-    "slightly prominent cheekbones, dark brown almond-shaped eyes set average "
-    "distance apart, moderately thick dark eyebrows with a gentle arch, "
-    "straight medium-width nose with a rounded tip, full lips with a defined "
-    "cupid's bow, short black hair parted on the left with a receding temples "
-    "look, light stubble along the jawline, small mole on the left cheek below "
-    "the eye, neutral closed-mouth expression, clear identity features, "
-    "neutral studio lighting, plain light gray background, highly detailed "
-    "facial anatomy suitable for witness identification"
-)
+from ai.canonical_compare_prompt import CANONICAL_FULL_PROMPT as FULL_PROMPT
 
 
 def main() -> int:
